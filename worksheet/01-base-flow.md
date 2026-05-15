@@ -25,17 +25,46 @@ Nếu chưa hiểu → quay lại đọc lại 1 lần nữa. Đừng đi tiếp
 Vẽ flow ra giấy hoặc trên bảng (1 thành viên vẽ, cả nhóm góp ý). Có thể dùng ASCII đơn giản:
 
 ```text
-(vẽ flow của nhóm vào đây — hoặc dán link ảnh chụp bảng)
+Tourist gửi tin nhắn (tiếng Anh)
+            │
+            ▼
+┌─ INTENT CLASSIFIER ──────────────────────────────────────────┐
+│  Keyword matching hoặc LLM nhỏ phân loại ý định               │
+│  → Visa/Policy | Guide/Destination | Weather/Event           │
+│  → Tour/Booking | Complaint                                  │
+└────┬──────────────┬──────────┬──────────┬───────────────────┘
+     │              │          │          │            │
+     ▼              ▼          ▼          ▼            ▼
+  Visa/Policy   Guide/Dest  Weather   Booking      Complaint
+     │              │          │          │            │
+     ▼              ▼          ▼          ▼            ▼
+  RAG lookup    RAG lookup  Web search  Handoff     Escalate
+  + Web search? (KB đủ)    (real-time)  Sales ($0)  Manager ($0)
+     │              │          │
+     └──────────────┴──────────┘
+                    │
+                    ▼
+┌─ CONTEXT ASSEMBLY ───────────────────────────────────────────┐
+│  System prompt (500 tokens)                                   │
+│  + Chat history (Last 3 / Last 5 / Full — tùy config)        │
+│  + RAG top-5 chunks (1,250 tokens)                           │
+│  + Web search results (800 tokens — nếu bật)                 │
+│  + User message (80 tokens)                                  │
+└────────────────────────┬─────────────────────────────────────┘
+                         │
+                         ▼
+┌─ RESPONSE GENERATION ────────────────────────────────────────┐
+│  Model tạo câu trả lời tiếng Anh cho khách                    │
+│  (180 tokens output trung bình)                              │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-Khi vẽ, đảm bảo flow có 4 điểm:
-
-1. **Intent classification** — phân loại ý định
-2. **Route theo intent** — 5 nhánh đi đâu (RAG / Web search / Handoff / Escalate)
-3. **Context assembly** — ráp system prompt + history + RAG + web (nếu bật) + user msg
-4. **Response generation** — model tạo câu trả lời
-
-Nếu nhóm vẽ thiếu 1 trong 4 bước → bổ sung trước khi đi tiếp.
+**Lưu ý quan trọng nhóm rút ra khi vẽ:**
+- Booking + Complaint → handoff ngay → **$0 LLM cost** (chỉ tốn classifier)
+- Visa cần web search vì policy thay đổi thường xuyên
+- Weather luôn cần web search (real-time by nature)
+- Guide dùng RAG là đủ — knowledge base static đã cover tốt
+- History được thêm vào mỗi turn → cost tăng dần theo số turn
 
 ---
 
@@ -60,7 +89,7 @@ Options:
 □ Mid          (Gemini Flash / Claude Haiku 4.5)
 □ Strong       (DeepSeek V4 Pro / Claude Sonnet 4.6)
 □ Premium      (Claude Opus 4.7 / GPT-5.5)
-□ Mix          (model khác nhau cho intent khác nhau — viết rõ)
+☑ Mix          (model khác nhau cho intent khác nhau — viết rõ bên dưới)
 ```
 
 **Câu hỏi gợi mở cho nhóm** (trả lời trước khi chọn):
@@ -70,7 +99,14 @@ Options:
 - Có nên dùng cheap cho phân loại + strong cho trả lời không?
 
 ```text
-(viết suy nghĩ của nhóm vào đây — chưa cần chốt option, chỉ cần thấy hướng)
+Suy nghĩ nhóm:
+- Visa và thông tin y tế cần độ chính xác cao → nên dùng model mạnh hơn
+- Guide FAQ thường lặp lại, knowledge base đã tốt → model rẻ là đủ
+- Weather chỉ cần trình bày dữ liệu web search → model rẻ là đủ
+- Nhóm sẽ thử 3 hướng: toàn cheap, toàn strong, và mix theo intent
+
+Chênh lệch giá: GPT-4o-mini ($0.15/$0.60) vs Claude Sonnet ($3/$15) → đắt hơn ~20–25×
+Mix strategy: Cheap cho Guide/Weather, Mid (Haiku) cho Visa → balance cost vs accuracy
 ```
 
 ### Knob 2 — Web search
@@ -92,7 +128,14 @@ Options:
 - Web search tốn $0.005/call + 800 tokens — bật bừa có lợi không?
 
 ```text
-(viết suy nghĩ của nhóm vào đây)
+Suy nghĩ nhóm:
+- OFF: rẻ nhất, nhưng visa info outdated = rủi ro nghiêm trọng (khách bị từ chối nhập cảnh
+  vì thông tin sai → mất khách + bad review)
+- ON selective (Visa + Weather): thêm $0.005/turn × số turns bật — với 4 turns visa:
+  $0.02 thêm/conv → worth it so với rủi ro sai visa
+- ON broad: không cần thiết cho Guide (KB tĩnh đủ tốt), bật thêm = lãng phí
+- Kết luận: ON selective là sweet spot cho phần lớn scenarios
+- Config 1 (Budget) sẽ thử OFF để thấy rõ tradeoff cost vs risk
 ```
 
 ### Knob 3 — History management
@@ -115,7 +158,13 @@ Options:
 - Scenario B trung bình 7 lượt → mỗi turn thêm 260 tokens — tổng thêm bao nhiêu?
 
 ```text
-(viết suy nghĩ của nhóm vào đây)
+Suy nghĩ nhóm:
+- Last 3: Turn 7 sẽ quên Turn 1-4 → tourist hay đề cập budget và destination ở đầu
+  → nguy cơ gợi ý sai context, khách khó chịu
+- Last 5: đủ cho Scenario A (4 turns), Scenario B (7 turns) mất 2 turns đầu — chấp nhận được
+- Full: Scenario B, Turn 7 cộng 6×260 = 1,560 tokens history thêm vào mỗi turn → đắt hơn
+  ~$0.005–$0.012/turn tùy model (so với Last 5 chỉ cộng 1,300 tokens max)
+- Kết luận: Last 3 cho Budget, Full cho Premium, Last 5 cho Smart Mix
 ```
 
 ---
@@ -127,34 +176,38 @@ Chưa cần quyết định cuối cùng. Chỉ cần phác thảo: nhóm dự �
 **Combo 1 (định hướng cheap)**:
 
 ```text
-Model: ___    Web: ___    History: ___    (đặt tên dự kiến: ___)
+Model: GPT-4o-mini (cheap, toàn bộ)    Web: OFF    History: Last 3
+Đặt tên dự kiến: "Budget Bot"
 ```
 
 **Combo 2 (định hướng premium)**:
 
 ```text
-Model: ___    Web: ___    History: ___    (đặt tên dự kiến: ___)
+Model: Claude Sonnet 4.6 (strong, toàn bộ)    Web: ON selective (Visa+Weather)    History: Full
+Đặt tên dự kiến: "Premium Concierge"
 ```
 
 **Combo 3 (định hướng balanced / smart mix)**:
 
 ```text
-Model: ___    Web: ___    History: ___    (đặt tên dự kiến: ___)
+Model: GPT-4o-mini cho Guide/Weather, Claude Haiku 4.5 cho Visa    Web: ON selective    History: Last 5
+Đặt tên dự kiến: "Smart Mix"
 ```
 
 **Combo 4** (optional — nếu nhóm có ý tưởng khác):
 
 ```text
-Model: ___    Web: ___    History: ___    (đặt tên dự kiến: ___)
+Model: Gemini Flash-Lite (toàn bộ)    Web: ON selective    History: Last 5
+Đặt tên dự kiến: "Lean & Fresh" — thử provider khác để so sánh
 ```
 
 ---
 
 ## Bảng kiểm trước khi sang file tiếp theo
 
-- [ ] Đã vẽ flow base có đủ 4 bước (Intent → Route → Context → Response)
-- [ ] Hiểu Booking + Khiếu nại = $0 LLM cost (chuyển con người)
-- [ ] Đã phác thảo ≥3 combo khác nhau (chưa cần chi tiết)
-- [ ] Nhóm đồng thuận về hướng đi mỗi combo
+- [x] Đã vẽ flow base có đủ 4 bước (Intent → Route → Context → Response)
+- [x] Hiểu Booking + Khiếu nại = $0 LLM cost (chuyển con người)
+- [x] Đã phác thảo ≥3 combo khác nhau (chưa cần chi tiết)
+- [x] Nhóm đồng thuận về hướng đi mỗi combo
 
 Xong → 10:25 chuyển sang **Main phase**. Mở `02-config-design.md`.
